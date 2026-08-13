@@ -3,8 +3,9 @@ import * as path from "node:path"
 import type { OpenCodeStorageRoots, StoredMessageMeta } from "./session"
 import { getMessageDir } from "./session"
 import { readAllSessionMetas } from "./background-tasks"
+import { assignRoleSlots, canonicalizeRoleSlug, roleLabel, OTHER_ROLE_SLUG } from "./agent-roles"
 
-export type TimeSeriesTone = "muted" | "teal" | "red" | "green"
+export type TimeSeriesTone = string
 
 export type TimeSeriesSeries = {
   id: string
@@ -22,18 +23,48 @@ export type TimeSeriesPayload = {
   series: TimeSeriesSeries[]
 }
 
-type CanonicalAgent = "sisyphus" | "prometheus" | "atlas" | "other"
-
-const SERIES_ORDER: Array<Pick<TimeSeriesSeries, "id" | "label" | "tone">> = [
-  { id: "overall-main", label: "Overall", tone: "muted" },
-  { id: "agent:sisyphus", label: "Sisyphus", tone: "teal" },
-  { id: "agent:prometheus", label: "Prometheus", tone: "red" },
-  { id: "agent:atlas", label: "Atlas", tone: "green" },
-  { id: "background-total", label: "Background tasks (total)", tone: "muted" },
-]
-
 function zeroBuckets(size: number): number[] {
   return Array.from({ length: size }, () => 0)
+}
+
+/**
+ * Assemble dynamic per-role series from bucketed counts.
+ *
+ * Roles are mapped to stable chart slots (known oh-my-openagent roles keep
+ * reserved slots so their color never changes); roles that don't fit a slot
+ * are folded into a single "other" series.
+ */
+export function buildRoleSeries(perRole: Map<string, number[]>, buckets: number): TimeSeriesSeries[] {
+  const slots = assignRoleSlots(perRole.keys())
+  const entries: Array<{ slot: number; slug: string; values: number[] }> = []
+  let otherValues: number[] | null = null
+
+  for (const [slug, values] of perRole) {
+    const slot = slots.get(slug) ?? 0
+    if (slot === 0) {
+      if (!otherValues) otherValues = zeroBuckets(buckets)
+      for (let i = 0; i < buckets; i++) otherValues[i] += values[i] ?? 0
+      continue
+    }
+    entries.push({ slot, slug, values })
+  }
+
+  entries.sort((a, b) => a.slot - b.slot)
+  const series: TimeSeriesSeries[] = entries.map((entry) => ({
+    id: `agent:${entry.slug}`,
+    label: roleLabel(entry.slug),
+    tone: `role${entry.slot}`,
+    values: entry.values,
+  }))
+  if (otherValues) {
+    series.push({
+      id: `agent:${OTHER_ROLE_SLUG}`,
+      label: roleLabel(OTHER_ROLE_SLUG),
+      tone: OTHER_ROLE_SLUG,
+      values: otherValues,
+    })
+  }
+  return series
 }
 
 function listJsonFiles(dir: string): string[] {
@@ -90,18 +121,6 @@ function countToolParts(partStorage: string, messageId: string): number {
   return count
 }
 
-function canonicalizeAgent(agent: unknown): CanonicalAgent {
-  if (typeof agent !== "string") return "other"
-  const trimmed = agent.trim()
-  if (!trimmed) return "other"
-  const lowered = trimmed.toLowerCase()
-  if (lowered.startsWith("sisyphus-junior")) return "sisyphus"
-  if (lowered.startsWith("sisyphus")) return "sisyphus"
-  if (lowered.startsWith("prometheus")) return "prometheus"
-  if (lowered.startsWith("atlas")) return "atlas"
-  return "other"
-}
-
 function addToBucket(values: number[], bucketIndex: number, count: number): void {
   if (bucketIndex < 0 || bucketIndex >= values.length) return
   values[bucketIndex] += count
@@ -118,8 +137,9 @@ function bucketMessageTools(opts: {
   startMs: number
   anchorMs: number
   bucketMs: number
+  buckets: number
   overall: number[]
-  perAgent?: Record<Exclude<CanonicalAgent, "other">, number[]>
+  perRole?: Map<string, number[]>
 }): void {
   const metas = readRecentMessageMetas(opts.messageDir, 200)
   const ordered = [...metas].sort((a, b) => {
@@ -139,11 +159,16 @@ function bucketMessageTools(opts: {
     if (toolCount <= 0) continue
 
     addToBucket(opts.overall, bucketIndex, toolCount)
-    const perAgent = opts.perAgent
-    if (perAgent) {
-      const agent = canonicalizeAgent(meta.agent)
-      if (agent === "sisyphus" || agent === "prometheus" || agent === "atlas") {
-        addToBucket(perAgent[agent], bucketIndex, toolCount)
+    const perRole = opts.perRole
+    if (perRole) {
+      const slug = canonicalizeRoleSlug(meta.agent)
+      if (slug) {
+        let values = perRole.get(slug)
+        if (!values) {
+          values = zeroBuckets(opts.buckets)
+          perRole.set(slug, values)
+        }
+        addToBucket(values, bucketIndex, toolCount)
       }
     }
   }
@@ -156,6 +181,7 @@ function bucketBackgroundTools(opts: {
   anchorMs: number
   bucketMs: number
   output: number[]
+  overall: number[]
 }): void {
   for (const sessionId of opts.sessionIds) {
     const messageDir = getMessageDir(opts.storage.message, sessionId)
@@ -176,32 +202,8 @@ function bucketBackgroundTools(opts: {
       const toolCount = countToolParts(opts.storage.part, meta.id)
       if (toolCount <= 0) continue
       addToBucket(opts.output, bucketIndex, toolCount)
+      addToBucket(opts.overall, bucketIndex, toolCount)
     }
-  }
-}
-
-function bucketSessionAgents(opts: {
-  storage: OpenCodeStorageRoots
-  sessionIds: string[]
-  startMs: number
-  anchorMs: number
-  bucketMs: number
-  overall: number[]
-  perAgent: Record<Exclude<CanonicalAgent, "other">, number[]>
-}): void {
-  for (const sessionId of opts.sessionIds) {
-    const messageDir = getMessageDir(opts.storage.message, sessionId)
-    if (!messageDir) continue
-    bucketMessageTools({
-      storage: opts.storage,
-      messageDir,
-      startMs: opts.startMs,
-      anchorMs: opts.anchorMs,
-      bucketMs: opts.bucketMs,
-      overall: opts.overall,
-      // Background sessions are owned by Sisyphus; don't smear activity into Prometheus/Atlas.
-      perAgent: undefined,
-    })
   }
 }
 
@@ -220,10 +222,8 @@ export function deriveTimeSeriesActivity(opts: {
   const startMs = anchorMs - windowMs
 
   const overall = zeroBuckets(buckets)
-  const sisyphus = zeroBuckets(buckets)
-  const prometheus = zeroBuckets(buckets)
-  const atlas = zeroBuckets(buckets)
   const background = zeroBuckets(buckets)
+  const perRole = new Map<string, number[]>()
 
   const mainSessionId = opts.mainSessionId
   if (mainSessionId) {
@@ -235,8 +235,9 @@ export function deriveTimeSeriesActivity(opts: {
         startMs,
         anchorMs,
         bucketMs,
+        buckets,
         overall,
-        perAgent: { sisyphus, prometheus, atlas },
+        perRole,
       })
     }
 
@@ -252,6 +253,8 @@ export function deriveTimeSeriesActivity(opts: {
       .map((meta) => meta.id)
 
     if (childSessions.length > 0) {
+      // Background sessions count toward overall + background only; per-role
+      // series reflect main-session activity (see Insights for subagent stats).
       bucketBackgroundTools({
         storage: opts.storage,
         sessionIds: childSessions,
@@ -259,15 +262,7 @@ export function deriveTimeSeriesActivity(opts: {
         anchorMs,
         bucketMs,
         output: background,
-      })
-      bucketSessionAgents({
-        storage: opts.storage,
-        sessionIds: childSessions,
-        startMs,
-        anchorMs,
-        bucketMs,
         overall,
-        perAgent: { sisyphus, prometheus, atlas },
       })
     }
   }
@@ -279,11 +274,9 @@ export function deriveTimeSeriesActivity(opts: {
     anchorMs,
     serverNowMs: nowMs,
     series: [
-      { ...SERIES_ORDER[0], values: overall },
-      { ...SERIES_ORDER[1], values: sisyphus },
-      { ...SERIES_ORDER[2], values: prometheus },
-      { ...SERIES_ORDER[3], values: atlas },
-      { ...SERIES_ORDER[4], values: background },
+      { id: "overall-main", label: "Overall", tone: "muted", values: overall },
+      ...buildRoleSeries(perRole, buckets),
+      { id: "background-total", label: "Background tasks (total)", tone: "muted", values: background },
     ],
   }
 }

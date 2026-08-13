@@ -43,7 +43,7 @@ function getSeries(result: ReturnType<typeof deriveTimeSeriesActivity>, id: stri
 }
 
 describe("deriveTimeSeriesActivity", () => {
-  it("returns fixed series metadata and zero-filled arrays when no session exists", () => {
+  it("returns overall/background series and zero-filled arrays when no session exists", () => {
     const storageRoot = mkStorageRoot()
     const storage = getStorageRoots(storageRoot)
 
@@ -60,25 +60,17 @@ describe("deriveTimeSeriesActivity", () => {
     expect(result.serverNowMs).toBe(nowMs)
     expect(result.anchorMs).toBe(Math.floor(nowMs / 2_000) * 2_000)
 
+    // No role activity -> only the fixed overall/background series.
     expect(result.series.map((series) => series.id)).toEqual([
       "overall-main",
-      "agent:sisyphus",
-      "agent:prometheus",
-      "agent:atlas",
       "background-total",
     ])
     expect(result.series.map((series) => series.label)).toEqual([
       "Overall",
-      "Sisyphus",
-      "Prometheus",
-      "Atlas",
       "Background tasks (total)",
     ])
     expect(result.series.map((series) => series.tone)).toEqual([
       "muted",
-      "teal",
-      "red",
-      "green",
       "muted",
     ])
 
@@ -212,13 +204,21 @@ describe("deriveTimeSeriesActivity", () => {
     const sisyphus = getSeries(result, "agent:sisyphus")
     const prometheus = getSeries(result, "agent:prometheus")
     const atlas = getSeries(result, "agent:atlas")
+    const unknown = getSeries(result, "agent:unknown")
     const background = getSeries(result, "background-total")
 
     expect(overall.values).toEqual([3, 1, 0, 0, 2])
     expect(sisyphus.values).toEqual([2, 0, 0, 0, 1])
     expect(prometheus.values).toEqual([1, 0, 0, 0, 0])
     expect(atlas.values).toEqual([0, 1, 0, 0, 0])
+    expect(unknown.values).toEqual([0, 0, 0, 0, 1])
     expect(background.values).toEqual([0, 0, 0, 0, 0])
+
+    // Known roles keep reserved chart slots; unknown roles fill free slots.
+    expect(sisyphus.tone).toBe("role1")
+    expect(prometheus.tone).toBe("role2")
+    expect(atlas.tone).toBe("role6")
+    expect(unknown.tone).toBe("role3")
   })
 
   it("counts background task tool parts across child sessions", () => {
@@ -373,12 +373,13 @@ describe("deriveTimeSeriesActivity", () => {
 
     // #then
     const overall = getSeries(result, "overall-main")
-    const sisyphus = getSeries(result, "agent:sisyphus")
     const atlas = getSeries(result, "agent:atlas")
     const background = getSeries(result, "background-total")
 
     expect(overall.values).toEqual([1, 0, 2, 0, 0])
-    expect(sisyphus.values).toEqual([0, 0, 0, 0, 0])
+    // Child-session activity is not attributed to per-role series at all.
+    expect(result.series.find((series) => series.id === "agent:sisyphus")).toBeUndefined()
+    expect(result.series.find((series) => series.id === "agent:sisyphus-junior")).toBeUndefined()
     expect(atlas.values).toEqual([1, 0, 0, 0, 0])
     expect(background.values).toEqual([0, 0, 2, 0, 0])
   })
@@ -433,8 +434,8 @@ describe("deriveTimeSeriesActivity", () => {
     })
 
     // #then
-    const sisyphus = getSeries(result, "agent:sisyphus")
-    expect(sisyphus.values).toEqual([0, 0, 0, 0, 0])
+    expect(result.series.find((series) => series.id === "agent:sisyphus")).toBeUndefined()
+    expect(result.series.find((series) => series.id === "agent:sisyphus-junior")).toBeUndefined()
   })
 
   it("does not attribute child session activity to Prometheus/Atlas series", () => {
@@ -483,9 +484,7 @@ describe("deriveTimeSeriesActivity", () => {
     })
 
     // #then
-    const prometheus = getSeries(result, "agent:prometheus")
-    const atlas = getSeries(result, "agent:atlas")
-    expect(prometheus.values.every((v) => v === 0)).toBe(true)
-    expect(atlas.values.every((v) => v === 0)).toBe(true)
+    expect(result.series.find((series) => series.id === "agent:prometheus")).toBeUndefined()
+    expect(result.series.find((series) => series.id === "agent:atlas")).toBeUndefined()
   })
 })

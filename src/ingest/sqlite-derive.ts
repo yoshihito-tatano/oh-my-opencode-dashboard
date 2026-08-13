@@ -13,7 +13,8 @@ import {
 } from "./storage-backend"
 import { aggregateTokenUsage } from "./token-usage-core"
 import { MAX_TOOL_CALL_MESSAGES, MAX_TOOL_CALLS, type ToolCallSummaryResult } from "./tool-calls"
-import type { TimeSeriesPayload, TimeSeriesSeries } from "./timeseries"
+import { buildRoleSeries, type TimeSeriesPayload } from "./timeseries"
+import { canonicalizeRoleSlug } from "./agent-roles"
 
 type SqliteDeriveResult<T> =
   | { ok: true; value: T }
@@ -25,21 +26,11 @@ const AGENT_MAX = 30
 const SESSION_ID_MAX = 200
 const TOKEN_USAGE_MESSAGE_LIMIT = 10_000
 
-type CanonicalAgent = "sisyphus" | "prometheus" | "atlas" | "other"
-
 type BackgroundSessionStats = {
   toolCalls: number
   lastTool: string | null
   lastUpdateAt: number | null
 }
-
-const SERIES_ORDER: Array<Pick<TimeSeriesSeries, "id" | "label" | "tone">> = [
-  { id: "overall-main", label: "Overall", tone: "muted" },
-  { id: "agent:sisyphus", label: "Sisyphus", tone: "teal" },
-  { id: "agent:prometheus", label: "Prometheus", tone: "red" },
-  { id: "agent:atlas", label: "Atlas", tone: "green" },
-  { id: "background-total", label: "Background tasks (total)", tone: "muted" },
-]
 
 function readStartTimeFromToolPart(part: unknown): number | null {
   if (!part || typeof part !== "object") return null
@@ -187,18 +178,6 @@ function readSessionMessagesAndParts(opts: {
       partsByMessage: mapToolPartsByMessage(partsResult.rows),
     },
   }
-}
-
-function canonicalizeAgent(agent: unknown): CanonicalAgent {
-  if (typeof agent !== "string") return "other"
-  const trimmed = agent.trim()
-  if (!trimmed) return "other"
-  const lowered = trimmed.toLowerCase()
-  if (lowered.startsWith("sisyphus-junior")) return "sisyphus"
-  if (lowered.startsWith("sisyphus")) return "sisyphus"
-  if (lowered.startsWith("prometheus")) return "prometheus"
-  if (lowered.startsWith("atlas")) return "atlas"
-  return "other"
 }
 
 function addToBucket(values: number[], bucketIndex: number, count: number): void {
@@ -682,10 +661,8 @@ export function deriveTimeSeriesActivitySqlite(opts: {
   const startMs = anchorMs - windowMs
 
   const overall = zeroBuckets(buckets)
-  const sisyphus = zeroBuckets(buckets)
-  const prometheus = zeroBuckets(buckets)
-  const atlas = zeroBuckets(buckets)
   const background = zeroBuckets(buckets)
+  const perRole = new Map<string, number[]>()
 
   const allSessionMetas = readAllSessionMetasSqlite({ sqlitePath: opts.sqlitePath })
   if (!allSessionMetas.ok) return allSessionMetas
@@ -726,10 +703,15 @@ export function deriveTimeSeriesActivitySqlite(opts: {
         addToBucket(background, bucketIndex, toolCount)
       }
       if (includePerAgent) {
-        const agent = canonicalizeAgent(meta.agent)
-        if (agent === "sisyphus") addToBucket(sisyphus, bucketIndex, toolCount)
-        if (agent === "prometheus") addToBucket(prometheus, bucketIndex, toolCount)
-        if (agent === "atlas") addToBucket(atlas, bucketIndex, toolCount)
+        const slug = canonicalizeRoleSlug(meta.agent)
+        if (slug) {
+          let values = perRole.get(slug)
+          if (!values) {
+            values = zeroBuckets(buckets)
+            perRole.set(slug, values)
+          }
+          addToBucket(values, bucketIndex, toolCount)
+        }
       }
     }
 
@@ -766,11 +748,9 @@ export function deriveTimeSeriesActivitySqlite(opts: {
       anchorMs,
       serverNowMs: nowMs,
       series: [
-        { ...SERIES_ORDER[0], values: overall },
-        { ...SERIES_ORDER[1], values: sisyphus },
-        { ...SERIES_ORDER[2], values: prometheus },
-        { ...SERIES_ORDER[3], values: atlas },
-        { ...SERIES_ORDER[4], values: background },
+        { id: "overall-main", label: "Overall", tone: "muted", values: overall },
+        ...buildRoleSeries(perRole, buckets),
+        { id: "background-total", label: "Background tasks (total)", tone: "muted", values: background },
       ],
     },
   }

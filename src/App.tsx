@@ -3,6 +3,14 @@ import { computeWaitingDing } from "./ding-policy";
 import { playDing, unlockAudio } from "./sound";
 import { computeStackedSegments } from "./timeseries-stacked";
 import { formatTokenCount } from "./format-token-count";
+import { assignRoleSlots } from "./ingest/agent-roles";
+import {
+  InsightsSection,
+  buildInsightsUrl,
+  toInsightsPayload,
+  type InsightsData,
+  type InsightsWindowKey,
+} from "./insights-ui";
 
 const APP_VERSION =
   typeof __APP_VERSION__ === "string" && __APP_VERSION__.trim().length > 0 ? __APP_VERSION__ : "0.0.0";
@@ -53,14 +61,9 @@ type SourcesResponse = {
   defaultSourceId: string | null;
 };
 
-type TimeSeriesTone = "muted" | "teal" | "red" | "green";
+type TimeSeriesTone = string;
 
-type TimeSeriesSeriesId =
-  | "overall-main"
-  | "agent:sisyphus"
-  | "agent:prometheus"
-  | "agent:atlas"
-  | "background-total";
+type TimeSeriesSeriesId = string;
 
 type TimeSeriesSeries = {
   id: TimeSeriesSeriesId;
@@ -97,9 +100,20 @@ type TokenUsageRow = {
   total: number;
 };
 
+type TokenUsageRoleRow = {
+  role: string;
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+};
+
 type TokenUsage = {
   totals: TokenUsageTotals;
   rows: TokenUsageRow[];
+  byRole: TokenUsageRoleRow[];
 };
 
 function toNonNegativeFinite(value: unknown): number {
@@ -111,43 +125,34 @@ function toNonNegativeFinite(value: unknown): number {
 export function computeOtherMainAgentsCount(params: {
   overall: unknown;
   background: unknown;
-  sisyphus: unknown;
-  prometheus: unknown;
-  atlas: unknown;
+  roleCounts: unknown[];
 }): number {
   const overall = toNonNegativeFinite(params.overall);
   const background = toNonNegativeFinite(params.background);
-  const sisyphus = toNonNegativeFinite(params.sisyphus);
-  const prometheus = toNonNegativeFinite(params.prometheus);
-  const atlas = toNonNegativeFinite(params.atlas);
+  const rolesSum = params.roleCounts.reduce<number>((acc, v) => acc + toNonNegativeFinite(v), 0);
 
   const mainTotal = Math.max(0, overall - background);
-  return Math.max(0, mainTotal - sisyphus - prometheus - atlas);
+  return Math.max(0, mainTotal - rolesSum);
 }
 
 export function computeMainAgentsScaleMax(params: {
   buckets: number;
   overallValues: unknown[];
   backgroundValues: unknown[];
-  sisyphusValues: unknown[];
-  prometheusValues: unknown[];
-  atlasValues: unknown[];
+  roleValuesList: unknown[][];
 }): number {
   const buckets = Math.max(0, Math.floor(params.buckets));
   let sumMax = 0;
 
   for (let i = 0; i < buckets; i++) {
-    const sis = toNonNegativeFinite(params.sisyphusValues[i]);
-    const pro = toNonNegativeFinite(params.prometheusValues[i]);
-    const atl = toNonNegativeFinite(params.atlasValues[i]);
+    const roleCounts = params.roleValuesList.map((values) => values[i]);
+    const rolesSum = roleCounts.reduce<number>((acc, v) => acc + toNonNegativeFinite(v), 0);
     const other = computeOtherMainAgentsCount({
       overall: params.overallValues[i],
       background: params.backgroundValues[i],
-      sisyphus: sis,
-      prometheus: pro,
-      atlas: atl,
+      roleCounts,
     });
-    const s = sis + pro + atl + other;
+    const s = rolesSum + other;
     if (s > sumMax) sumMax = s;
   }
 
@@ -155,12 +160,38 @@ export function computeMainAgentsScaleMax(params: {
 }
 
 export function TimeSeriesActivitySection(props: { timeSeries: TimeSeries }) {
+  const [byRole, setByRole] = React.useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      return window.localStorage.getItem("omoDashboardTsByRole") !== "0";
+    } catch {
+      return true;
+    }
+  });
+
+  function toggleByRole() {
+    setByRole((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("omoDashboardTsByRole", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
   const timeSeriesById = new Map<TimeSeriesSeriesId, TimeSeriesSeries>();
   for (const s of props.timeSeries.series) {
     if (s && typeof s.id === "string") {
       timeSeriesById.set(s.id, s);
     }
   }
+
+  // Dynamic per-role series (server emits them sorted by chart slot).
+  const roleSeries = props.timeSeries.series.filter(
+    (s) => s && typeof s.id === "string" && s.id.startsWith("agent:")
+  );
 
   const buckets = Math.max(1, props.timeSeries.buckets);
   const bucketMs = Math.max(1, props.timeSeries.bucketMs);
@@ -174,7 +205,18 @@ export function TimeSeriesActivitySection(props: { timeSeries: TimeSeries }) {
     <section className="timeSeries">
       <div className="timeSeriesHeader">
         <h2 className="timeSeriesTitle">Time-series activity</h2>
-        <p className="timeSeriesSub">Last 5 minutes</p>
+        <div className="timeSeriesHeaderRight">
+          <p className="timeSeriesSub">Last 5 minutes</p>
+          <button
+            className={`button buttonSmall ${byRole ? "isActive" : ""}`}
+            type="button"
+            onClick={toggleByRole}
+            aria-pressed={byRole}
+            title={byRole ? "Show overall activity only" : "Break down by agent role"}
+          >
+            By role {byRole ? "On" : "Off"}
+          </button>
+        </div>
       </div>
 
       <div className="timeSeriesRows">
@@ -202,18 +244,14 @@ export function TimeSeriesActivitySection(props: { timeSeries: TimeSeries }) {
           const barInset = (1 - barW) / 2;
 
           if (row.kind === "main-agents") {
-            const sisyphusValues = timeSeriesById.get("agent:sisyphus")?.values ?? [];
-            const prometheusValues = timeSeriesById.get("agent:prometheus")?.values ?? [];
-            const atlasValues = timeSeriesById.get("agent:atlas")?.values ?? [];
             const backgroundValues = timeSeriesById.get("background-total")?.values ?? [];
+            const roleValuesList = byRole ? roleSeries.map((s) => s.values) : [];
 
             const scaleMax = computeMainAgentsScaleMax({
               buckets,
               overallValues,
               backgroundValues,
-              sisyphusValues,
-              prometheusValues,
-              atlasValues,
+              roleValuesList,
             });
 
             return (
@@ -240,24 +278,23 @@ export function TimeSeriesActivitySection(props: { timeSeries: TimeSeries }) {
                       const bucketMsAt = bucketStartMs + i * bucketMs;
                       const barX = i + barInset;
 
-                      const sis = toNonNegativeFinite(sisyphusValues[i]);
-                      const pro = toNonNegativeFinite(prometheusValues[i]);
-                      const atl = toNonNegativeFinite(atlasValues[i]);
+                      const roleCounts = roleValuesList.map((values) => values[i]);
                       const other = computeOtherMainAgentsCount({
                         overall: overallValues[i],
                         background: backgroundValues[i],
-                        sisyphus: sis,
-                        prometheus: pro,
-                        atlas: atl,
+                        roleCounts,
                       });
 
                       const segments = computeStackedSegments(
-                        {
-                          sisyphus: sis,
-                          prometheus: pro,
-                          atlas: atl,
-                          other,
-                        },
+                        [
+                          ...(byRole
+                            ? roleSeries.map((s, idx) => ({
+                                tone: s.tone,
+                                count: toNonNegativeFinite(roleCounts[idx]),
+                              }))
+                            : []),
+                          { tone: "sand", count: other },
+                        ],
                         scaleMax,
                         chartHeight
                       );
@@ -358,6 +395,21 @@ export function TimeSeriesActivitySection(props: { timeSeries: TimeSeries }) {
           <span className="timeSeriesAxisBottomLabel">Now</span>
         </div>
       </div>
+
+      {byRole && roleSeries.length > 0 ? (
+        <div className="timeSeriesLegend" data-testid="time-series-legend">
+          {roleSeries.map((s) => (
+            <span key={s.id} className="legendItem">
+              <span className={`legendSwatch legendSwatch--${s.tone}`} aria-hidden="true" />
+              {s.label}
+            </span>
+          ))}
+          <span className="legendItem">
+            <span className="legendSwatch legendSwatch--sand" aria-hidden="true" />
+            Other
+          </span>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -403,9 +455,6 @@ const TIME_SERIES_DEFAULT_BUCKETS = Math.floor(TIME_SERIES_DEFAULT_WINDOW_MS / T
 
 const TIME_SERIES_SERIES_DEFS: Array<Pick<TimeSeriesSeries, "id" | "label" | "tone">> = [
   { id: "overall-main", label: "Overall", tone: "muted" },
-  { id: "agent:sisyphus", label: "Sisyphus", tone: "teal" },
-  { id: "agent:prometheus", label: "Prometheus", tone: "red" },
-  { id: "agent:atlas", label: "Atlas", tone: "green" },
   { id: "background-total", label: "Background tasks (total)", tone: "muted" },
 ];
 
@@ -481,26 +530,38 @@ function normalizeTimeSeries(input: unknown, nowMsFallback: number): TimeSeries 
   const anchorRaw = toFiniteNumber(rec.anchorMs ?? rec.anchor_ms);
   const anchorMs = Math.floor(anchorRaw ?? Math.floor(serverNowMs / bucketMs) * bucketMs);
 
+  const normalizeValues = (valuesRaw: unknown): number[] => {
+    const parsed = Array.isArray(valuesRaw) ? valuesRaw.map(toNonNegativeCount) : [];
+    const trimmed = parsed.length > buckets ? parsed.slice(parsed.length - buckets) : parsed;
+    return trimmed.length < buckets ? trimmed.concat(new Array<number>(buckets - trimmed.length).fill(0)) : trimmed;
+  };
+
+  // Parse all series dynamically (per-role series vary with the data).
   const seriesInput = rec.series;
-  const byId = new Map<string, unknown>();
+  const series: TimeSeriesSeries[] = [];
+  const seenIds = new Set<string>();
   if (Array.isArray(seriesInput)) {
     for (const s of seriesInput) {
       if (!s || typeof s !== "object") continue;
       const srec = s as Record<string, unknown>;
       const id = typeof srec.id === "string" ? srec.id : typeof srec.key === "string" ? srec.key : null;
-      if (!id) continue;
-      if (!byId.has(id)) byId.set(id, srec);
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      series.push({
+        id,
+        label: typeof srec.label === "string" && srec.label.trim() ? srec.label : id,
+        tone: typeof srec.tone === "string" && srec.tone.trim() ? srec.tone : "muted",
+        values: normalizeValues(srec.values),
+      });
     }
   }
 
-  const series: TimeSeriesSeries[] = TIME_SERIES_SERIES_DEFS.map((def) => {
-    const found = byId.get(def.id);
-    const valuesRaw = found && typeof found === "object" ? (found as Record<string, unknown>).values : null;
-    const parsed = Array.isArray(valuesRaw) ? valuesRaw.map(toNonNegativeCount) : [];
-    const trimmed = parsed.length > buckets ? parsed.slice(parsed.length - buckets) : parsed;
-    const padded = trimmed.length < buckets ? trimmed.concat(new Array<number>(buckets - trimmed.length).fill(0)) : trimmed;
-    return { ...def, values: padded };
-  });
+  // The two fixed series must always exist for the chart layout.
+  for (const def of TIME_SERIES_SERIES_DEFS) {
+    if (!seenIds.has(def.id)) {
+      series.push({ ...def, values: new Array<number>(buckets).fill(0) });
+    }
+  }
 
   return { windowMs, buckets, bucketMs, anchorMs, serverNowMs, series };
 }
@@ -547,6 +608,7 @@ const FALLBACK_DATA: DashboardPayload = {
   tokenUsage: {
     totals: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     rows: [],
+    byRole: [],
   },
   todos: [],
   raw: {
@@ -850,6 +912,7 @@ function toDashboardPayload(json: unknown): DashboardPayload {
   const tokenUsageDefault: TokenUsage = {
     totals: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     rows: [],
+    byRole: [],
   };
 
   function parseTokenUsage(input: unknown): TokenUsage {
@@ -905,7 +968,29 @@ function toDashboardPayload(json: unknown): DashboardPayload {
       total,
     };
 
-    return { totals, rows };
+    const byRoleRaw = rec.byRole ?? rec.by_role;
+    const byRole: TokenUsageRoleRow[] = Array.isArray(byRoleRaw)
+      ? byRoleRaw
+          .map((row): TokenUsageRoleRow | null => {
+            if (!row || typeof row !== "object") return null;
+            const r = row as Record<string, unknown>;
+            const role = toNonEmptyString(r.role);
+            if (!role) return null;
+
+            const input = toNonNegativeCount(r.input);
+            const output = toNonNegativeCount(r.output);
+            const reasoning = toNonNegativeCount(r.reasoning);
+            const cacheRead = toNonNegativeCount(r.cacheRead ?? r.cache_read);
+            const cacheWrite = toNonNegativeCount(r.cacheWrite ?? r.cache_write);
+            const totalRaw = r.total === undefined || r.total === null ? null : toNonNegativeCount(r.total);
+            const total = typeof totalRaw === "number" ? totalRaw : input + output + reasoning + cacheRead + cacheWrite;
+
+            return { role, input, output, reasoning, cacheRead, cacheWrite, total };
+          })
+          .filter((r): r is TokenUsageRoleRow => r !== null)
+      : [];
+
+    return { totals, rows, byRole };
   }
 
   function parsePlanSteps(stepsInput: unknown): Array<{ checked: boolean; text: string }> {
@@ -1030,6 +1115,7 @@ export default function App() {
   const [soundUnlocked, setSoundUnlocked] = React.useState(false);
   const [planOpen, setPlanOpen] = React.useState(false);
   const [planTodosView, setPlanTodosView] = React.useState<PlanTodosView>("plan");
+  const [tokenBreakdownView, setTokenBreakdownView] = React.useState<"model" | "role">("model");
   const [theme, setTheme] = React.useState<"light" | "dark">(() => {
     if (typeof document === "undefined") return "light";
     return (document.documentElement.getAttribute("data-theme") as "light" | "dark") || "light";
@@ -1324,6 +1410,76 @@ export default function App() {
     const total = sums.input + sums.output + sums.reasoning + sums.cacheRead + sums.cacheWrite;
     return { ...sums, total };
   }, [data.tokenUsage]);
+
+  const tokenUsageByRoleSorted = React.useMemo(() => {
+    const rows = Array.isArray(data.tokenUsage?.byRole) ? data.tokenUsage.byRole : [];
+    return rows.slice().sort((a, b) => b.total - a.total);
+  }, [data.tokenUsage]);
+
+  const tokenRoleTones = React.useMemo(() => {
+    const slots = assignRoleSlots(tokenUsageByRoleSorted.map((r) => r.role));
+    const tones = new Map<string, string>();
+    for (const [role, slot] of slots) {
+      tones.set(role, slot > 0 ? `role${slot}` : "other");
+    }
+    return tones;
+  }, [tokenUsageByRoleSorted]);
+
+  const [insights, setInsights] = React.useState<InsightsData | null>(null);
+  const [insightsState, setInsightsState] = React.useState<"idle" | "loading" | "ok" | "error">("idle");
+  const [insightsWindow, setInsightsWindow] = React.useState<InsightsWindowKey>(() => {
+    if (typeof window === "undefined") return "24h";
+    try {
+      const stored = window.localStorage.getItem("omoDashboardInsightsWindow");
+      return stored === "1h" || stored === "24h" || stored === "7d" || stored === "all" ? stored : "24h";
+    } catch {
+      return "24h";
+    }
+  });
+  const insightsSeqRef = React.useRef(0);
+
+  const onChangeInsightsWindow = React.useCallback((next: InsightsWindowKey) => {
+    setInsightsWindow(next);
+    try {
+      window.localStorage.setItem("omoDashboardInsightsWindow", next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (sourcesState === "idle" || sourcesState === "loading") return;
+
+    let alive = true;
+    let timer: number | null = null;
+    const seq = ++insightsSeqRef.current;
+
+    async function tick() {
+      setInsightsState((prev) => (prev === "ok" ? prev : "loading"));
+      try {
+        const raw = await safeFetchJson(buildInsightsUrl(selectedSourceId, insightsWindow));
+        if (!alive || insightsSeqRef.current !== seq) return;
+        const parsed = toInsightsPayload(raw);
+        if (!parsed) throw new Error("insights not ok");
+        setInsights(parsed);
+        setInsightsState("ok");
+      } catch {
+        if (!alive || insightsSeqRef.current !== seq) return;
+        setInsightsState("error");
+      } finally {
+        if (alive && insightsSeqRef.current === seq) {
+          timer = window.setTimeout(tick, 30_000);
+        }
+      }
+    }
+
+    void tick();
+
+    return () => {
+      alive = false;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [insightsWindow, selectedSourceId, sourcesState]);
 
   React.useEffect(() => {
     if (sourcesState === "idle" || sourcesState === "loading") return;
@@ -1788,18 +1944,42 @@ export default function App() {
               </table>
             </div>
 
-            {tokenUsageRowsSorted.length > 0 ? (
+            {tokenUsageRowsSorted.length > 0 || tokenUsageByRoleSorted.length > 0 ? (
               <details className="details">
                 <summary className="detailsSummary">
-                  <span className="detailsTitle">Model breakdown ({tokenUsageRowsSorted.length})</span>
+                  <span className="detailsTitle">
+                    {tokenBreakdownView === "model"
+                      ? `Model breakdown (${tokenUsageRowsSorted.length})`
+                      : `Role breakdown (${tokenUsageByRoleSorted.length})`}
+                  </span>
                   <span className="chev" aria-hidden="true" />
                 </summary>
                 <div className="detailsBody">
+                  <div className="viewToggle" role="tablist" aria-label="Token usage breakdown view">
+                    <button
+                      className={`viewToggleButton ${tokenBreakdownView === "model" ? "isActive" : ""}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={tokenBreakdownView === "model"}
+                      onClick={() => setTokenBreakdownView("model")}
+                    >
+                      By model
+                    </button>
+                    <button
+                      className={`viewToggleButton ${tokenBreakdownView === "role" ? "isActive" : ""}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={tokenBreakdownView === "role"}
+                      onClick={() => setTokenBreakdownView("role")}
+                    >
+                      By role
+                    </button>
+                  </div>
                   <div className="tableWrap">
                     <table className="table">
                       <thead>
                         <tr>
-                          <th>MODEL</th>
+                          <th>{tokenBreakdownView === "model" ? "MODEL" : "ROLE"}</th>
                           <th>INPUT</th>
                           <th>OUTPUT</th>
                           <th>REASONING</th>
@@ -1808,18 +1988,42 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {tokenUsageRowsSorted.map((r) => (
-                          <tr key={r.model}>
-                            <td className="mono" title={r.model}>
-                              {r.model}
+                        {tokenBreakdownView === "model"
+                          ? tokenUsageRowsSorted.map((r) => (
+                              <tr key={r.model}>
+                                <td className="mono" title={r.model}>
+                                  {r.model}
+                                </td>
+                                <td className="mono">{formatTokenCount(r.input)}</td>
+                                <td className="mono">{formatTokenCount(r.output)}</td>
+                                <td className="mono">{formatTokenCount(r.reasoning)}</td>
+                                <td className="mono">{formatTokenCount(r.cacheRead)}</td>
+                                <td className="mono">{formatTokenCount(r.cacheWrite)}</td>
+                              </tr>
+                            ))
+                          : tokenUsageByRoleSorted.map((r) => (
+                              <tr key={r.role}>
+                                <td className="mono" title={r.role}>
+                                  <span
+                                    className={`legendSwatch legendSwatch--${tokenRoleTones.get(r.role) ?? "other"}`}
+                                    aria-hidden="true"
+                                  />{" "}
+                                  {r.role}
+                                </td>
+                                <td className="mono">{formatTokenCount(r.input)}</td>
+                                <td className="mono">{formatTokenCount(r.output)}</td>
+                                <td className="mono">{formatTokenCount(r.reasoning)}</td>
+                                <td className="mono">{formatTokenCount(r.cacheRead)}</td>
+                                <td className="mono">{formatTokenCount(r.cacheWrite)}</td>
+                              </tr>
+                            ))}
+                        {tokenBreakdownView === "role" && tokenUsageByRoleSorted.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="muted" style={{ padding: 16 }}>
+                              No per-role usage detected yet.
                             </td>
-                            <td className="mono">{formatTokenCount(r.input)}</td>
-                            <td className="mono">{formatTokenCount(r.output)}</td>
-                            <td className="mono">{formatTokenCount(r.reasoning)}</td>
-                            <td className="mono">{formatTokenCount(r.cacheRead)}</td>
-                            <td className="mono">{formatTokenCount(r.cacheWrite)}</td>
                           </tr>
-                        ))}
+                        ) : null}
                       </tbody>
                     </table>
                   </div>
@@ -1827,6 +2031,13 @@ export default function App() {
               </details>
             ) : null}
           </section>
+
+          <InsightsSection
+            insights={insights}
+            state={insightsState}
+            windowKey={insightsWindow}
+            onChangeWindow={onChangeInsightsWindow}
+          />
 
           <section className="card">
             <div className="cardHeader">

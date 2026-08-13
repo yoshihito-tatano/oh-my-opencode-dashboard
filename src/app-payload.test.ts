@@ -365,6 +365,7 @@ describe('toDashboardPayload', () => {
           total: 71,
         },
       ],
+      byRole: [],
     })
   })
 })

@@ -202,4 +202,51 @@ describe("token usage aggregateTokenUsage", () => {
       total: 3,
     })
   })
+
+  it("aggregates usage per canonical agent role", () => {
+    // #given
+    const metas = [
+      {
+        id: "msg_1",
+        role: "assistant",
+        agent: "Sisyphus - ultraworker",
+        providerID: "openai",
+        modelID: "gpt-5.2",
+        tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      {
+        id: "msg_2",
+        role: "assistant",
+        agent: "Sisyphus",
+        providerID: "anthropic",
+        modelID: "claude-opus-4-5",
+        tokens: { input: 20, output: 10, reasoning: 5, cache: { read: 0, write: 0 } },
+      },
+      {
+        id: "msg_3",
+        role: "assistant",
+        agent: "oracle",
+        providerID: "openai",
+        modelID: "gpt-5.2",
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      {
+        id: "msg_4",
+        role: "assistant",
+        providerID: "openai",
+        modelID: "gpt-5.2",
+        tokens: { input: 2, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    ]
+
+    // #when
+    const result = aggregateTokenUsage(metas)
+
+    // #then: two different Sisyphus spellings fold into one role row.
+    expect(result.byRole).toEqual([
+      { role: "sisyphus", input: 30, output: 15, reasoning: 5, cacheRead: 0, cacheWrite: 0, total: 50 },
+      { role: "oracle", input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
+      { role: "unknown", input: 2, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
+    ])
+  })
 })

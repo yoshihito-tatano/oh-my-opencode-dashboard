@@ -21,6 +21,20 @@
   --red: #7a2b2b;
   --red-soft: rgba(122, 43, 43, 0.12);
 
+  /* Categorical chart palette (validated for CVD separation on light surface).
+     Role slot order: 1 sisyphus, 2 prometheus, 3 metis, 4 hephaestus,
+     5 oracle, 6 atlas, 7 momus, 8 sisyphus-junior; free slots go to
+     dynamically discovered roles. */
+  --chart-1: #0a8b7a;
+  --chart-2: #bd3f3f;
+  --chart-3: #3d6fd0;
+  --chart-4: #b3701f;
+  --chart-5: #8452c4;
+  --chart-6: #2e7a44;
+  --chart-7: #d15a92;
+  --chart-8: #a1791f;
+  --chart-other: rgba(31, 36, 38, 0.36);
+
   --radius: 18px;
 }
 
@@ -54,7 +68,18 @@
   
   --red: #ff6b6b;
   --red-soft: rgba(255, 107, 107, 0.16);
-  
+
+  /* Categorical chart palette re-stepped for the dark surface. */
+  --chart-1: #14a191;
+  --chart-2: #f25555;
+  --chart-3: #4d88e8;
+  --chart-4: #c47f28;
+  --chart-5: #a377d6;
+  --chart-6: #2cb04e;
+  --chart-7: #e5518f;
+  --chart-8: #b3853d;
+  --chart-other: rgba(232, 230, 227, 0.36);
+
   color-scheme: dark;
 }
 
@@ -114,15 +139,17 @@
   border-color: rgba(232, 230, 227, 0.18);
 }
 
-/* Fields */
+/* Fields.
+   Use background-color (not the `background` shorthand) so the select's
+   arrow gradients keep their background-size/position from `select.field`. */
 [data-theme="dark"] .field {
   border: 1px solid rgba(232, 230, 227, 0.14);
-  background: rgba(40, 44, 48, 0.64);
+  background-color: rgba(40, 44, 48, 0.64);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.20);
 }
 
 [data-theme="dark"] .field:hover {
-  background: rgba(50, 55, 60, 0.78);
+  background-color: rgba(50, 55, 60, 0.78);
   border-color: rgba(232, 230, 227, 0.18);
 }
 
@@ -135,6 +162,11 @@
   background-image:
     linear-gradient(45deg, transparent 50%, rgba(232, 230, 227, 0.50) 50%),
     linear-gradient(135deg, rgba(232, 230, 227, 0.50) 50%, transparent 50%);
+  background-position:
+    calc(100% - 18px) 50%,
+    calc(100% - 13px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 
 /* Pills */
@@ -1091,6 +1123,171 @@ input.field {
 .timeSeriesBar--muted,
 .timeSeriesRow[data-tone="muted"] .timeSeriesBar {
   fill: rgba(31, 36, 38, 0.36);
+}
+
+.timeSeriesBar--role1 { fill: var(--chart-1); }
+.timeSeriesBar--role2 { fill: var(--chart-2); }
+.timeSeriesBar--role3 { fill: var(--chart-3); }
+.timeSeriesBar--role4 { fill: var(--chart-4); }
+.timeSeriesBar--role5 { fill: var(--chart-5); }
+.timeSeriesBar--role6 { fill: var(--chart-6); }
+.timeSeriesBar--role7 { fill: var(--chart-7); }
+.timeSeriesBar--role8 { fill: var(--chart-8); }
+.timeSeriesBar--other { fill: var(--chart-other); }
+
+.timeSeriesHeaderRight {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.button.buttonSmall {
+  padding: 6px 10px;
+  font-size: 11px;
+}
+
+.button.isActive {
+  background: var(--teal-soft);
+  border-color: var(--teal);
+  color: var(--teal-ink);
+}
+
+.timeSeriesLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(31, 36, 38, 0.06);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.legendSwatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--chart-other);
+  vertical-align: baseline;
+}
+
+.legendSwatch--role1 { background: var(--chart-1); }
+.legendSwatch--role2 { background: var(--chart-2); }
+.legendSwatch--role3 { background: var(--chart-3); }
+.legendSwatch--role4 { background: var(--chart-4); }
+.legendSwatch--role5 { background: var(--chart-5); }
+.legendSwatch--role6 { background: var(--chart-6); }
+.legendSwatch--role7 { background: var(--chart-7); }
+.legendSwatch--role8 { background: var(--chart-8); }
+.legendSwatch--sand { background: var(--sand); }
+.legendSwatch--other { background: var(--chart-other); }
+
+/* OMO insights */
+.insightsHeaderRight {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.insightsSub {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.insightsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.insightsPanel {
+  min-width: 0;
+}
+
+.insightsPanelTitle {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}
+
+.insightsEmpty {
+  font-size: 12px;
+  padding: 6px 0 10px;
+}
+
+.insightsBars {
+  display: grid;
+  gap: 6px;
+}
+
+.insightsBarRow {
+  display: grid;
+  grid-template-columns: minmax(90px, 150px) 1fr 64px;
+  align-items: center;
+  gap: 10px;
+}
+
+.insightsBarLabel {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.insightsBarTrack {
+  height: 12px;
+  border-radius: 6px;
+  background: rgba(31, 36, 38, 0.06);
+  overflow: hidden;
+}
+
+.insightsBarFill {
+  height: 100%;
+  border-radius: 6px 4px 4px 6px;
+  background: var(--chart-other);
+  min-width: 0;
+}
+
+.insightsBarFill--role1 { background: var(--chart-1); }
+.insightsBarFill--role2 { background: var(--chart-2); }
+.insightsBarFill--role3 { background: var(--chart-3); }
+.insightsBarFill--role4 { background: var(--chart-4); }
+.insightsBarFill--role5 { background: var(--chart-5); }
+.insightsBarFill--role6 { background: var(--chart-6); }
+.insightsBarFill--role7 { background: var(--chart-7); }
+.insightsBarFill--role8 { background: var(--chart-8); }
+.insightsBarFill--other { background: var(--chart-other); }
+.insightsBarFill--skill { background: var(--chart-1); }
+.insightsBarFill--error { background: var(--red); }
+
+.insightsBarValue {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .insightsBarTrack {
+  background: rgba(232, 230, 227, 0.08);
+}
+
+[data-theme="dark"] .timeSeriesLegend {
+  border-top-color: rgba(232, 230, 227, 0.08);
 }
 
 .timeSeriesAxisBottom {

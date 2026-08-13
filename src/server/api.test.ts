@@ -141,6 +141,46 @@ describe('API Routes', () => {
     expect(await res.json()).toEqual({ ok: true })
   })
 
+  it('should return insights with the requested window', async () => {
+    const storageRoot = mkStorageRoot()
+    const projectRoot = mkProjectRoot()
+    const store = createStore()
+    const api = createApi({ store, storageRoot, projectRoot })
+
+    const res = await api.request("/insights?window=1h")
+    expect(res.status).toBe(200)
+
+    const data = await res.json()
+    expect(data.ok).toBe(true)
+    expect(data.insights.windowKey).toBe("1h")
+    expect(data.insights).toHaveProperty("subagentRoles")
+    expect(data.insights).toHaveProperty("mainRoles")
+    expect(data.insights).toHaveProperty("skills")
+    expect(data.insights).toHaveProperty("delegations")
+  })
+
+  it('should default to 24h for an unknown insights window', async () => {
+    const storageRoot = mkStorageRoot()
+    const projectRoot = mkProjectRoot()
+    const store = createStore()
+    const api = createApi({ store, storageRoot, projectRoot })
+
+    const res = await api.request("/insights?window=bogus")
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.insights.windowKey).toBe("24h")
+  })
+
+  it('should reject insights for an unknown sourceId', async () => {
+    const storageRoot = mkStorageRoot()
+    const projectRoot = mkProjectRoot()
+    const store = createStore()
+    const api = createApi({ store, storageRoot, projectRoot })
+
+    const res = await api.request("/insights?sourceId=nope")
+    expect(res.status).toBe(400)
+  })
+
   it('should return dashboard data without sensitive keys', async () => {
     const storageRoot = mkStorageRoot()
     const projectRoot = mkProjectRoot()

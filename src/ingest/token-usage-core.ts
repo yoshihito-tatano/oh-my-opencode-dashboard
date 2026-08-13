@@ -1,7 +1,18 @@
 import { extractModelString } from "./model"
+import { canonicalizeRoleSlug } from "./agent-roles"
 
 export type TokenUsageRow = {
   model: string
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+}
+
+export type TokenUsageRoleRow = {
+  role: string
   input: number
   output: number
   reasoning: number
@@ -21,6 +32,7 @@ export type TokenUsageTotals = {
 
 export interface TokenUsagePayload {
   rows: TokenUsageRow[]
+  byRole: TokenUsageRoleRow[]
   totals: TokenUsageTotals
 }
 
@@ -51,8 +63,13 @@ function blankRow(model: string): TokenUsageRow {
   return { model, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
 }
 
+function blankRoleRow(role: string): TokenUsageRoleRow {
+  return { role, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+}
+
 export function aggregateTokenUsage(metas: unknown[]): TokenUsagePayload {
   const rowsByModel = new Map<string, TokenUsageRow>()
+  const rowsByRole = new Map<string, TokenUsageRoleRow>()
   const seenMessageIds = new Set<string>()
 
   for (const metaUnknown of metas) {
@@ -84,11 +101,25 @@ export function aggregateTokenUsage(metas: unknown[]): TokenUsagePayload {
     row.cacheWrite += cacheWrite
     row.total += total
     rowsByModel.set(model, row)
+
+    const agentRole = canonicalizeRoleSlug(metaUnknown.agent) ?? "unknown"
+    const roleRow = rowsByRole.get(agentRole) ?? blankRoleRow(agentRole)
+    roleRow.input += input
+    roleRow.output += output
+    roleRow.reasoning += reasoning
+    roleRow.cacheRead += cacheRead
+    roleRow.cacheWrite += cacheWrite
+    roleRow.total += total
+    rowsByRole.set(agentRole, roleRow)
   }
 
   const rows = Array.from(rowsByModel.values()).sort((a, b) => {
     if (b.total !== a.total) return b.total - a.total
     return a.model.localeCompare(b.model)
+  })
+  const byRole = Array.from(rowsByRole.values()).sort((a, b) => {
+    if (b.total !== a.total) return b.total - a.total
+    return a.role.localeCompare(b.role)
   })
   const totals = rows.reduce(
     (acc, row) => ({
@@ -102,11 +133,12 @@ export function aggregateTokenUsage(metas: unknown[]): TokenUsagePayload {
     { ...EMPTY_TOTALS }
   )
 
-  return { rows, totals }
+  return { rows, byRole, totals }
 }
 
 export const EMPTY_TOKEN_USAGE_PAYLOAD: TokenUsagePayload = {
   rows: [],
+  byRole: [],
   totals: { ...EMPTY_TOTALS },
 }
 

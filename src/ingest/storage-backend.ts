@@ -378,6 +378,155 @@ export function readTodosSqlite(opts: {
   return { ok: true, rows }
 }
 
+export type AssistantAgentCountRow = {
+  sessionId: string
+  agent: string | null
+  messages: number
+}
+
+/**
+ * Count assistant messages per (session, agent) since a timestamp.
+ * Used by the insights view for role-usage frequency.
+ */
+export function readAssistantAgentCountsSqlite(opts: {
+  sqlitePath: string
+  sinceMs: number
+}): SqliteReadResult<AssistantAgentCountRow> {
+  const result = withReadonlyDb(opts.sqlitePath, (db) =>
+    db
+      .query(
+        "SELECT session_id, json_extract(data, '$.agent') AS agent, COUNT(*) AS messages FROM message WHERE time_created >= ? AND json_extract(data, '$.role') = 'assistant' GROUP BY session_id, agent",
+      )
+      .all(opts.sinceMs) as Array<{ session_id: unknown; agent: unknown; messages: unknown }>
+  )
+  if (!result.ok) return result
+
+  const rows: AssistantAgentCountRow[] = []
+  for (const row of result.value) {
+    const sessionId = asString(row.session_id)
+    const messages = asFiniteNumber(row.messages)
+    if (!sessionId || messages === null) continue
+    rows.push({ sessionId, agent: asString(row.agent), messages })
+  }
+  return { ok: true, rows }
+}
+
+export type ToolInvocationRow = {
+  sessionId: string
+  tool: string
+  createdAtMs: number | null
+  /** Allowlisted metadata only: skill name / subagent type / category. */
+  skillName: string | null
+  subagentType: string | null
+  category: string | null
+}
+
+/**
+ * Read tool-part invocations for the given tool names since a timestamp.
+ * Extracts an allowlist of metadata fields only (skill name, subagent type,
+ * category) — never full tool arguments.
+ */
+export function readToolInvocationsSqlite(opts: {
+  sqlitePath: string
+  toolNames: string[]
+  sinceMs: number
+}): SqliteReadResult<ToolInvocationRow> {
+  if (opts.toolNames.length === 0) return { ok: true, rows: [] }
+
+  const placeholders = opts.toolNames.map(() => "?").join(",")
+  const sql = `SELECT session_id, time_created, json_extract(data, '$.tool') AS tool, json_extract(data, '$.state.input.name') AS skill_name, json_extract(data, '$.state.input.subagent_type') AS subagent_type, json_extract(data, '$.state.input.agent') AS input_agent, json_extract(data, '$.state.input.category') AS category FROM part WHERE time_created >= ? AND json_extract(data, '$.type') = 'tool' AND json_extract(data, '$.tool') IN (${placeholders})`
+  const result = withReadonlyDb(opts.sqlitePath, (db) =>
+    db.query(sql).all(opts.sinceMs, ...opts.toolNames) as Array<{
+      session_id: unknown
+      time_created: unknown
+      tool: unknown
+      skill_name: unknown
+      subagent_type: unknown
+      input_agent: unknown
+      category: unknown
+    }>
+  )
+  if (!result.ok) return result
+
+  const rows: ToolInvocationRow[] = []
+  for (const row of result.value) {
+    const sessionId = asString(row.session_id)
+    const tool = asString(row.tool)
+    if (!sessionId || !tool) continue
+    rows.push({
+      sessionId,
+      tool,
+      createdAtMs: asFiniteNumber(row.time_created),
+      skillName: asString(row.skill_name),
+      subagentType: asString(row.subagent_type) ?? asString(row.input_agent),
+      category: asString(row.category),
+    })
+  }
+  return { ok: true, rows }
+}
+
+export type ToolErrorCountRow = {
+  sessionId: string
+  tool: string
+  count: number
+}
+
+/** Count tool parts that ended in an error state, per (session, tool). */
+export function readToolErrorCountsSqlite(opts: {
+  sqlitePath: string
+  sinceMs: number
+}): SqliteReadResult<ToolErrorCountRow> {
+  const result = withReadonlyDb(opts.sqlitePath, (db) =>
+    db
+      .query(
+        "SELECT session_id, json_extract(data, '$.tool') AS tool, COUNT(*) AS count FROM part WHERE time_created >= ? AND json_extract(data, '$.type') = 'tool' AND json_extract(data, '$.state.status') = 'error' GROUP BY session_id, tool",
+      )
+      .all(opts.sinceMs) as Array<{ session_id: unknown; tool: unknown; count: unknown }>
+  )
+  if (!result.ok) return result
+
+  const rows: ToolErrorCountRow[] = []
+  for (const row of result.value) {
+    const sessionId = asString(row.session_id)
+    const tool = asString(row.tool)
+    const count = asFiniteNumber(row.count)
+    if (!sessionId || !tool || count === null) continue
+    rows.push({ sessionId, tool, count })
+  }
+  return { ok: true, rows }
+}
+
+export type MessageErrorCountRow = {
+  sessionId: string
+  /** Error class name only (e.g. "APIError") — never the error message. */
+  name: string
+  count: number
+}
+
+/** Count messages that carry an error, per (session, error name). */
+export function readMessageErrorCountsSqlite(opts: {
+  sqlitePath: string
+  sinceMs: number
+}): SqliteReadResult<MessageErrorCountRow> {
+  const result = withReadonlyDb(opts.sqlitePath, (db) =>
+    db
+      .query(
+        "SELECT session_id, json_extract(data, '$.error.name') AS name, COUNT(*) AS count FROM message WHERE time_created >= ? AND json_extract(data, '$.error') IS NOT NULL GROUP BY session_id, name",
+      )
+      .all(opts.sinceMs) as Array<{ session_id: unknown; name: unknown; count: unknown }>
+  )
+  if (!result.ok) return result
+
+  const rows: MessageErrorCountRow[] = []
+  for (const row of result.value) {
+    const sessionId = asString(row.session_id)
+    const count = asFiniteNumber(row.count)
+    if (!sessionId || count === null) continue
+    rows.push({ sessionId, name: asString(row.name) ?? "unknown", count })
+  }
+  return { ok: true, rows }
+}
+
 export function isSqliteUsable(sqlitePath: string): boolean {
   if (!fs.existsSync(sqlitePath)) return false
 

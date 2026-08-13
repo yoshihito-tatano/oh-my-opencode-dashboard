@@ -78,9 +78,7 @@ describe("time-series helpers", () => {
     const value = computeOtherMainAgentsCount({
       overall: 10,
       background: 3,
-      sisyphus: 2,
-      prometheus: 1,
-      atlas: 0,
+      roleCounts: [2, 1, 0],
     });
 
     // #then
@@ -90,9 +88,7 @@ describe("time-series helpers", () => {
       computeOtherMainAgentsCount({
         overall: NaN,
         background: Infinity,
-        sisyphus: -1,
-        prometheus: 0,
-        atlas: 0,
+        roleCounts: [-1, 0, 0],
       })
     ).toBe(0);
   });
@@ -103,9 +99,7 @@ describe("time-series helpers", () => {
       buckets: 1,
       overallValues: [10],
       backgroundValues: [0],
-      sisyphusValues: [0],
-      prometheusValues: [0],
-      atlasValues: [0],
+      roleValuesList: [[0], [0], [0]],
     });
 
     // #then

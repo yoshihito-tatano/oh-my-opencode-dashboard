@@ -19,8 +19,9 @@ Local-only, read-only dashboard for viewing OpenCode & OhMyOpenCode agent progre
 - Source dropdown (optional): switch between registered project sources; each source shows its active main session.
 - Background tasks: best-effort inferred from `delegate_task`/`task` tool parts; expandable.
 - Tool calls (metadata only): per-session tool name/status/timestamp, capped for safety.
-- Token usage: totals with an expandable per-model breakdown.
-- Time-series activity: last 5 minutes of tool-call counts (main agents + background total).
+- Token usage: totals with an expandable per-model or per-agent-role breakdown.
+- Time-series activity: last 5 minutes of tool-call counts (main agents + background total), with an optional per-role stacked breakdown. Roles are detected dynamically from the data (oh-my-openagent roles like Sisyphus/Hephaestus/Oracle/Prometheus/Momus/Metis/Atlas keep stable colors; other roles get free palette slots).
+- OMO insights: project-wide statistics over a selectable window (1h/24h/7d/all) for tuning your oh-my-openagent setup - subagent runs and average execution time per role, main-agent message frequency per role, skill usage counts (skill names only), task delegations per subagent type, and error statistics (tool-error counts per tool, session-error counts per error type - never error text).
 - Sound notifications (optional): dings when progress advances / question appears / waiting for user.
 - Raw JSON (redacted): copy the API payload that the UI is rendering.
 
@@ -163,6 +164,7 @@ This dashboard is designed to avoid sensitive data:
 - It does not display tool arguments (`state.input`).
 - It does not display raw tool output or errors (`state.output`, `state.error`).
 - Background tasks extract an allowlist only (e.g., `description`, `subagent_type` / `category`) and derive counts/timestamps.
+- OMO insights extract an allowlist only: skill `name`, task `subagent_type` / `agent` / `category`, agent role names, error class names (`error.name`), tool names, and timestamps. Skill arguments (e.g., `user_message`) and error messages/bodies are never read or displayed.
 - Source switching uses your registered labels; the UI does not display absolute project roots.
 
 ## Security

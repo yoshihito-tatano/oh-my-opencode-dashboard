@@ -7,6 +7,12 @@ import { deriveToolCalls, MAX_TOOL_CALL_MESSAGES, MAX_TOOL_CALLS } from "../inge
 import { getDefaultSourceId, getSourceById, listSources } from "../ingest/sources-registry"
 import type { StorageBackend } from "../ingest/storage-backend"
 import { deriveToolCallsSqlite } from "../ingest/sqlite-derive"
+import {
+  deriveInsightsFiles,
+  deriveInsightsSqlite,
+  parseInsightsWindowKey,
+  type InsightsPayload,
+} from "../ingest/insights"
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 
@@ -56,6 +62,53 @@ export function createApi(opts: {
     }
 
     return c.json(opts.store.getSnapshot())
+  })
+
+  const INSIGHTS_CACHE_TTL_MS = 15_000
+  const insightsCache = new Map<string, { computedAt: number; payload: InsightsPayload }>()
+
+  api.get("/insights", (c) => {
+    const windowKey = parseInsightsWindowKey(c.req.query("window"))
+    const sourceId = c.req.query("sourceId")?.trim() || getDefaultSourceId(opts.storageRoot) || ""
+
+    let projectRoot = opts.projectRoot
+    if (sourceId) {
+      const source = getSourceById(opts.storageRoot, sourceId)
+      if (!source) {
+        return c.json({ ok: false, sourceId }, 400)
+      }
+      projectRoot = source.projectRoot
+    }
+
+    const cacheKey = `${projectRoot}:${windowKey}`
+    const cached = insightsCache.get(cacheKey)
+    const nowMs = Date.now()
+    if (cached && nowMs - cached.computedAt < INSIGHTS_CACHE_TTL_MS) {
+      return c.json({ ok: true, insights: cached.payload })
+    }
+
+    const sqliteBackend = opts.storageBackend?.kind === "sqlite" ? opts.storageBackend : null
+    let payload: InsightsPayload | null = null
+    if (sqliteBackend) {
+      const result = deriveInsightsSqlite({
+        sqlitePath: sqliteBackend.sqlitePath,
+        projectRoot,
+        windowKey,
+        nowMs,
+      })
+      if (result.ok) payload = result.value
+    }
+    if (!payload) {
+      payload = deriveInsightsFiles({
+        storage: getStorageRoots(opts.storageRoot),
+        projectRoot,
+        windowKey,
+        nowMs,
+      })
+    }
+
+    insightsCache.set(cacheKey, { computedAt: nowMs, payload })
+    return c.json({ ok: true, insights: payload })
   })
 
   api.get("/tool-calls/:sessionId", (c) => {
